@@ -6,13 +6,24 @@ license = "GPL-3.0-only"
 repository = "https://github.com/grapedjuice/ytm-rs"
 description = "Native YouTube Music client"
 
+[features]
+# Builds the Android library (android/README.md): cargo ndk ... build --example ytm_rs --features android-lib
+android-lib = []
+
+# The Android app is this crate built as a cdylib, which a bin can't be; as an example
+# with a feature of its own, desktop builds (and --all-targets) skip it.
+[[example]]
+name = "ytm_rs"
+path = "src/main.rs"
+crate-type = ["cdylib"]
+required-features = ["android-lib"]
+
 [dependencies]
 anyhow = "1.0.104"
 base64 = "0.22.1"
 bytes = "1.12.1"
 crossbeam-channel = "0.5.17"
 directories = "6.0.0"
-discord-rich-presence = "1.1.0"
 eframe = { version = "0.37", default-features = false, features = ["glow", "wgpu_no_default_features", "default_fonts", "system_fonts", "links", "clipboard", "accesskit", "persistence", "wayland", "x11"] }
 egui = { version = "0.37.0", features = ["monochrome_emoji_fonts"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
@@ -36,12 +47,7 @@ sha1 = "0.10.7"
 sha2 = "0.10.9"
 hmac = "0.12.1"
 serde_json = "1.0.151"
-souvlaki = "0.8.3"
-tao = "0.37.1"
 tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
-wry = "0.57.0"
-rfd = "0.17.2"
-tray-icon = "0.26.1"
 url = "2.5.8"
 # The opt-in renderer: Vulkan, Metal on macOS (renderer.rs).
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan", "metal"] }
@@ -61,7 +67,6 @@ unicode-bidi = "0.3"
 # Cutting the tray menu's song line between letters a reader sees as one (tray.rs).
 unicode-segmentation = "1.13.3"
 # System-wide media shortcuts (hotkeys.rs).
-global-hotkey = "0.9"
 # The interface in the listener's language, from locales/, built in (i18n.rs).
 fluent-templates = "0.15.1"
 # The system's languages, for the default one.
@@ -96,6 +101,19 @@ uuid = { version = "1.27", features = ["v4"] }
 # downloads (sing/install.rs). Nothing of it is linked into the app.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic"] }
 
+# Kept on Android: global-hotkey has a no-op backend; the others compile there.
+global-hotkey = "0.9"
+discord-rich-presence = "1.1.0"
+souvlaki = "0.8.3"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+# Desktop shell: no Android backend for these.
+tao = "0.37.1"
+wry = "0.57.0"
+tray-icon = "0.26.1"
+# File dialogs: no Android backend.
+rfd = "0.17.2"
+
 [target.'cfg(windows)'.dependencies]
 # Sing on the GPU through DirectML.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["directml"] }
@@ -114,6 +132,18 @@ x11rb = { version = "0.13.2", default-features = false, features = ["screensaver
 # OpenSSL (for native-tls) built in rather than the system's libssl.so.3, which some
 # distros don't have (#496). Nix builds set OPENSSL_NO_VENDOR to link its own.
 openssl = { version = "0.10", features = ["vendored"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Android has no system OpenSSL; build it in, as on Linux.
+openssl = { version = "0.10", features = ["vendored"] }
+# The Activity handle android_main receives (main.rs); the same one winit uses.
+android-activity = { version = "0.6", features = ["game-activity"] }
+# Calls to the app's Activity (android.rs), with the version souvlaki's Android part uses.
+jni = "0.21"
+# winit needs one Activity backend on Android.
+eframe = { version = "0.37", default-features = false, features = ["android-game-activity"] }
+# No pregenerated QuickJS bindings for Android; generate them (needs libclang).
+rquickjs = { version = "0.14.0", features = ["bindgen"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Sing through Core ML.
@@ -168,6 +198,11 @@ winresource = "0.1.31"
 # notes in vendor/souvlaki/src/lib.rs and vendor/souvlaki/src/platform/mpris/dbus/interfaces.rs.
 # On Windows, detaching removes the seek handler too, so turning the media controls off
 # and on doesn't stack them (#884): see the ytm-rs note in vendor/souvlaki/src/platform/windows/mod.rs.
+# souvlaki on Android shows the media notification and takes its buttons, through the app's
+# PlaybackService (JNI): see the ytm-rs note in vendor/souvlaki/src/platform/android/mod.rs.
+# winit on Android also takes the soft keyboard's text (TextEvent), as Backspace and
+# Ime::Commit, and keeps its window through the background, as minimized, for songs to go on
+# there: see the ytm-rs notes in vendor/winit/src/platform_impl/android/mod.rs.
 # winit with X11 windows taking a scale that changes after they open (#208) and Windows
 # throttling move repaints (~30 fps) and skipping duplicate resize paints in the size/move
 # loop so dragging and resizing run at the monitor's refresh rate without freezing video:

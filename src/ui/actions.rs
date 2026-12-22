@@ -541,6 +541,10 @@ impl App {
             }
             Action::OpenNowPlaying(open) => {
                 if self.current().is_some() {
+                    // A phone's opens on the cover, with the lyrics and the queue a tap away.
+                    if open && !self.np_open && super::shell::narrow() {
+                        self.np_tab = NpTab::Art;
+                    }
                     self.np_open = open;
                 }
             }

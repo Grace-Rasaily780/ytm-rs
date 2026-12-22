@@ -19,6 +19,20 @@ use crate::ytm::{Scope, Spelling};
 const CARD: f32 = 180.0;
 const CARD_WIDE: f32 = 320.0;
 
+/// A shelf card's width here: smaller on a phone, for two and a bit of the next to show.
+fn card_w() -> f32 {
+    if super::shell::narrow() { 148.0 } else { CARD }
+}
+
+fn card_wide() -> f32 {
+    CARD_WIDE * card_w() / CARD
+}
+
+/// A grid card's width, and the gaps between them: a phone fits two across.
+fn grid_card(ui: &Ui) -> (f32, Vec2) {
+    if super::shell::narrow() { ((ui.available_width() - 14.0) / 2.0 - 0.5, vec2(14.0, 18.0)) } else { (CARD, vec2(20.0, 22.0)) }
+}
+
 pub fn page(app: &mut App, ui: &mut Ui, now: f64) {
     arrive::page(ui.ctx(), app.page_changed);
     let t = if theme::anim_off() { 1.0 } else { theme::ease_out(((now - app.page_changed) / theme::secs(0.32)) as f32) };
@@ -47,7 +61,9 @@ pub fn page(app: &mut App, ui: &mut Ui, now: f64) {
         area = area.vertical_scroll_offset(y);
     }
     let out = area.show(ui, |ui| {
-        ui.set_max_width((ui.available_width() - 20.0).max(0.0));
+        // A phone has the same margin on both sides already.
+        let clear = if super::shell::narrow() { 0.0 } else { 20.0 };
+        ui.set_max_width((ui.available_width() - clear).max(0.0));
         ui.add_space(18.0 * (1.0 - t) + insets[0]);
         // Choosing a match for a transferred song follows onto every page but the
         // transfer's own, so hunting the right version never looks like it lost the pick.
@@ -278,10 +294,10 @@ fn card_row_show_all(ui: &mut Ui, id: &str, title: &str, cards: &[Card], acts: &
     let g = arrive::group(ui, id);
     let ((l, r), all) = arrive::item(ui, g, 0, 10.0, |ui| shelf_header_action(ui, title, None, None, Some(shelf_arrows(ui, id, false)), Some(crate::tr!("nav-show-all")), None));
     let nudge = r as i32 - l as i32;
-    h_scroll(ui, id, nudge, cards.len(), CARD, 18.0, |ui| {
+    h_scroll(ui, id, nudge, cards.len(), card_w(), 18.0, |ui| {
         ui.spacing_mut().item_spacing.x = 18.0;
         for (i, c) in cards.iter().enumerate() {
-            arrive::item(ui, g, 1 + i, 16.0, |ui| card(ui, c, CARD, false, None, acts));
+            arrive::item(ui, g, 1 + i, 16.0, |ui| card(ui, c, card_w(), false, None, acts));
         }
     });
     all
@@ -294,10 +310,10 @@ fn release_card_row(ui: &mut Ui, id: &str, title: &str, cards: &[Card], acts: &m
     let g = arrive::group(ui, id);
     let (l, r) = arrive::item(ui, g, 0, 10.0, |ui| shelf_header(ui, title, None, None, Some(shelf_arrows(ui, id, more))));
     let nudge = r as i32 - l as i32;
-    h_scroll(ui, id, nudge, cards.len(), CARD, 18.0, |ui| {
+    h_scroll(ui, id, nudge, cards.len(), card_w(), 18.0, |ui| {
         ui.spacing_mut().item_spacing.x = 18.0;
         for (i, c) in cards.iter().enumerate() {
-            arrive::item(ui, g, 1 + i, 16.0, |ui| card(ui, c, CARD, false, None, acts));
+            arrive::item(ui, g, 1 + i, 16.0, |ui| card(ui, c, card_w(), false, None, acts));
         }
     }).1
 }
@@ -318,7 +334,11 @@ fn song_grid(ui: &mut Ui, rows_ctx: &Rows, liked: &HashSet<String>, acts: &mut V
     // Columns of about 360 that fill the width exactly, as the shelf shows whole ones only.
     let avail = ui.available_width();
     let cols = ((avail + 16.0) / (360.0 + 16.0)).round().max(1.0);
-    let col_w = ((avail + 16.0) / cols - 16.0).max(1.0);
+    let mut col_w = ((avail + 16.0) / cols - 16.0).max(1.0);
+    // On a phone the next column looks in from the side: it has no arrows to say there's more.
+    if super::shell::narrow() && tracks.len() > rows {
+        col_w = (col_w - 28.0).max(1.0);
+    }
     let mut picked = None;
     let dur_w = widgets::list_dur_w(tracks.iter().copied());
     let (_, reached_end) = h_scroll(ui, id, nudge, tracks.len().div_ceil(rows.max(1)), col_w, 16.0, |ui| {
@@ -663,19 +683,18 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
     {
         ui.add_space(6.0);
         let g = arrive::group(ui, "home-chips");
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
-            for (i, c) in h.chips.iter().enumerate() {
-                if arrive::item(ui, g, i, 6.0, |ui| chip(ui, browse_label(&c.title), c.selected)).clicked() {
-                    let params = if c.selected { None } else { c.params.clone() };
-                    app.actions.push(Action::HomeChip(params));
-                }
+        let labels: Vec<&str> = h.chips.iter().map(|c| browse_label(&c.title)).collect();
+        widgets::chip_row(ui, "home-chips", &labels, |ui, i| {
+            let c = &h.chips[i];
+            if arrive::item(ui, g, i, 6.0, |ui| chip(ui, labels[i], c.selected)).clicked() {
+                let params = if c.selected { None } else { c.params.clone() };
+                app.actions.push(Action::HomeChip(params));
             }
         });
     }
     // A refresh keeps showing the current feed; the skeleton is only for an empty one.
     if app.home.as_ref().is_none_or(|h| app.home_loading && h.shelves.is_empty()) {
-        placeholder(app, ui, now, 3, CARD);
+        placeholder(app, ui, now, 3, card_w());
         return;
     }
     let widescreen = app.home_videos && app.home_video_widescreen;
@@ -732,7 +751,7 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
         app.backend.request(crate::backend::Req::MoreQuickPicks(seed));
     }
     if loading_more {
-        widgets::skeleton(ui, now, 1, CARD);
+        widgets::skeleton(ui, now, 1, card_w());
     }
 }
 
@@ -749,14 +768,14 @@ fn home_label(title: &str) -> &str {
 /// Card width for a shelf entry: 16:9 widescreen (`CARD_WIDE`) for videos when enabled,
 /// otherwise square (`CARD`).
 fn card_width(c: &Card, widescreen: bool) -> f32 {
-    if widescreen && matches!(&c.target, Target::Song(t) if t.has_video()) { CARD_WIDE } else { CARD }
+    if widescreen && matches!(&c.target, Target::Song(t) if t.has_video()) { card_wide() } else { card_w() }
 }
 
 fn draw_card_row(ui: &mut Ui, liked: &HashSet<String>, acts: &mut Vec<Action>, g: Option<f64>, row: &[(usize, &Card, f32)]) {
     ui.spacing_mut().item_spacing.x = 18.0;
     for &(i, c, w) in row {
         let is_liked = matches!(&c.target, Target::Song(t) if liked.contains(&t.id));
-        arrive::item(ui, g, 1 + i, 16.0, |ui| card_sized(ui, c, vec2(w, CARD), w > CARD, is_liked, None, acts));
+        arrive::item(ui, g, 1 + i, 16.0, |ui| card_sized(ui, c, vec2(w, card_w()), w > card_w(), is_liked, None, acts));
     }
 }
 
@@ -789,16 +808,16 @@ fn speed_dial_shelf(ui: &mut Ui, liked: &HashSet<String>, acts: &mut Vec<Action>
     }
     let nudge = r as i32 - l as i32;
     if !speed_dial_wide(cards, widescreen) {
-        let rows = speed_dial_rows(cards.len(), widgets::shelf_visible(ui.available_width(), CARD, 18.0));
-        h_scroll(ui, id, nudge, cards.len().div_ceil(rows), CARD, 18.0, |ui| {
+        let rows = speed_dial_rows(cards.len(), widgets::shelf_visible(ui.available_width(), card_w(), 18.0));
+        h_scroll(ui, id, nudge, cards.len().div_ceil(rows), card_w(), 18.0, |ui| {
             ui.spacing_mut().item_spacing.x = 18.0;
             for (col, stack) in cards.chunks(rows).enumerate() {
                 ui.vertical(|ui| {
-                    ui.set_width(CARD);
+                    ui.set_width(card_w());
                     ui.spacing_mut().item_spacing.y = 18.0;
                     for (row, c) in stack.iter().enumerate() {
                         let is_liked = matches!(&c.target, Target::Song(t) if liked.contains(&t.id));
-                        arrive::item(ui, g, 1 + col * rows + row, 16.0, |ui| card(ui, c, CARD, is_liked, None, acts));
+                        arrive::item(ui, g, 1 + col * rows + row, 16.0, |ui| card(ui, c, card_w(), is_liked, None, acts));
                     }
                 });
             }
@@ -822,7 +841,7 @@ fn speed_dial_shelf(ui: &mut Ui, liked: &HashSet<String>, acts: &mut Vec<Action>
                 for &i in stack {
                     let c = cards[i];
                     let is_liked = matches!(&c.target, Target::Song(t) if liked.contains(&t.id));
-                    arrive::item(ui, g, 1 + i, 16.0, |ui| card_sized(ui, c, vec2(*w, CARD), *w > CARD, is_liked, None, acts));
+                    arrive::item(ui, g, 1 + i, 16.0, |ui| card_sized(ui, c, vec2(*w, card_w()), *w > card_w(), is_liked, None, acts));
                 }
             });
         }
@@ -839,7 +858,7 @@ fn speed_dial_rows(cards: usize, visible: usize) -> usize {
 /// Whether the speed dial needs the widescreen layout: only with widescreen cards on and
 /// a video among its cards. Otherwise it keeps its square columns.
 fn speed_dial_wide(cards: &[&Card], widescreen: bool) -> bool {
-    cards.iter().any(|c| card_width(c, widescreen) > CARD)
+    cards.iter().any(|c| card_width(c, widescreen) > card_w())
 }
 
 /// The widescreen speed dial's columns, as `(width, card indices)`: two videos stacked in
@@ -852,7 +871,7 @@ fn speed_dial_columns(cards: &[&Card], widescreen: bool) -> Vec<(f32, Vec<usize>
     let mut open: [Option<usize>; 2] = [None, None];
     for (i, c) in cards.iter().enumerate() {
         let w = card_width(c, widescreen);
-        let kind = usize::from(w > CARD);
+        let kind = usize::from(w > card_w());
         match open[kind].take() {
             Some(col) => columns[col].1.push(i),
             None => {
@@ -868,8 +887,8 @@ fn speed_dial_columns(cards: &[&Card], widescreen: bool) -> Vec<(f32, Vec<usize>
 /// Whether the widescreen speed dial's columns (`widths`) reach the page's edge (`full`
 /// wide); on a wide page where two rows would end short, one row goes instead.
 fn speed_dial_two_rows(widths: &[f32], full: f32, gap: f32) -> bool {
-    let visible = widgets::shelf_visible(full, CARD, gap);
-    let edge = visible as f32 * (CARD + gap) - gap;
+    let visible = widgets::shelf_visible(full, card_w(), gap);
+    let edge = visible as f32 * (card_w() + gap) - gap;
     let row = if widths.is_empty() { 0.0 } else { widths.iter().sum::<f32>() + gap * (widths.len() - 1) as f32 };
     row + 1e-3 >= edge
 }
@@ -879,7 +898,7 @@ fn speed_dial_two_rows(widths: &[f32], full: f32, gap: f32) -> bool {
 fn explore(app: &mut App, ui: &mut Ui, now: f64) {
     page_title(ui, crate::tr!("nav-explore"));
     if app.explore.is_none() {
-        placeholder(app, ui, now, 2, CARD);
+        placeholder(app, ui, now, 2, card_w());
         return;
     }
     let rows = Rows::new(app, now);
@@ -907,17 +926,18 @@ fn explore(app: &mut App, ui: &mut Ui, now: f64) {
 fn new_releases(app: &mut App, ui: &mut Ui, now: f64) {
     page_title(ui, crate::tr!("nav-new-albums-singles"));
     if app.explore.is_none() {
-        placeholder(app, ui, now, 3, CARD);
+        placeholder(app, ui, now, 3, card_w());
         return;
     }
     let Some(e) = &app.explore else { return };
     let acts = &mut app.actions;
     ui.add_space(14.0);
     let g = arrive::group(ui, "new-releases");
+    let (w, gaps) = grid_card(ui);
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(20.0, 22.0);
+        ui.spacing_mut().item_spacing = gaps;
         for (i, c) in e.new_all.iter().enumerate() {
-            arrive::item(ui, g, i, 16.0, |ui| card(ui, c, CARD, false, None, acts));
+            arrive::item(ui, g, i, 16.0, |ui| card(ui, c, w, false, None, acts));
         }
     });
 }
@@ -1019,7 +1039,7 @@ fn mood_button(ui: &mut Ui, m: &crate::ytm::Mood, w: f32) -> egui::Response {
 /// A Moods & genres category: its shelves of playlists.
 fn mood(app: &mut App, ui: &mut Ui, params: &str, now: f64) {
     let Some(m) = app.mood.as_ref().filter(|m| m.params == params) else {
-        placeholder(app, ui, now, 3, CARD);
+        placeholder(app, ui, now, 3, card_w());
         return;
     };
     page_title(ui, browse_label(&m.title));
@@ -1041,8 +1061,9 @@ fn mood(app: &mut App, ui: &mut Ui, params: &str, now: f64) {
 }
 
 pub(super) fn page_title(ui: &mut Ui, title: &str) {
-    ui.add_space(14.0);
-    ui.label(RichText::new(title).font(theme::bold(34.0)).color(theme::text()));
+    let phone = super::shell::narrow();
+    ui.add_space(if phone { 6.0 } else { 14.0 });
+    ui.label(RichText::new(title).font(theme::bold(if phone { 28.0 } else { 34.0 })).color(theme::text()));
 }
 
 // ------------------------------------------------------------------ search
@@ -1059,7 +1080,7 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
     }
     let scope = app.scope_for(q);
     if shown_results(&app.search, &app.scoped, q, scope).is_none() {
-        placeholder(app, ui, now, 2, CARD);
+        placeholder(app, ui, now, 2, card_w());
         return;
     }
     let rows = Rows::new(app, now);
@@ -1306,10 +1327,10 @@ fn found_cards(ui: &mut Ui, id: &str, title: &str, cards: &[Card], all: &[Card],
     let show_all = search_heading(ui, title, true);
     ui.add_space(12.0);
     let g = arrive::group(ui, id);
-    h_scroll(ui, id, 0, cards.len(), CARD, 18.0, |ui| {
+    h_scroll(ui, id, 0, cards.len(), card_w(), 18.0, |ui| {
         ui.spacing_mut().item_spacing.x = 18.0;
         for (i, c) in cards.iter().enumerate() {
-            arrive::item(ui, g, i, 16.0, |ui| card(ui, c, CARD, false, None, acts));
+            arrive::item(ui, g, i, 16.0, |ui| card(ui, c, card_w(), false, None, acts));
         }
     });
     show_all
@@ -1334,10 +1355,11 @@ fn search_all_cards(app: &mut App, ui: &mut Ui, q: &str, scope: Scope, section: 
     });
     ui.add_space(14.0);
     let g = arrive::group(ui, ("search-all", section));
+    let (w, gaps) = grid_card(ui);
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(20.0, 22.0);
+        ui.spacing_mut().item_spacing = gaps;
         for (i, c) in cards.iter().enumerate() {
-            arrive::item(ui, g, i, 16.0, |ui| card(ui, c, CARD, false, None, acts));
+            arrive::item(ui, g, i, 16.0, |ui| card(ui, c, w, false, None, acts));
         }
     });
     if close {
@@ -1350,7 +1372,7 @@ fn search_all_cards(app: &mut App, ui: &mut Ui, q: &str, scope: Scope, section: 
 fn search_all(app: &mut App, ui: &mut Ui, q: &str, section: SearchSection, pick: bool, now: f64) {
     let scope = app.scope_for(q);
     if shown_results(&app.search, &app.scoped, q, scope).is_none() {
-        placeholder(app, ui, now, 2, CARD);
+        placeholder(app, ui, now, 2, card_w());
         return;
     }
     if matches!(section, SearchSection::Artists | SearchSection::Albums | SearchSection::Playlists) {
@@ -1603,8 +1625,13 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     // Your own playlist's cover opens Edit playlist, where its picture changes too.
     let editable = app.logged_in && !is_album && c.owned && !matches!(id, "LM" | "SE");
     let preview = is_album && !c.thumbs.is_empty();
-    ui.horizontal_top(|ui| {
-        let (img, img_resp) = ui.allocate_exact_size(Vec2::splat(232.0), if editable || preview { Sense::click() } else { Sense::hover() });
+    let phone = super::shell::narrow();
+    let mut header = |ui: &mut Ui| {
+        // A phone: the cover in the middle, and what's beside it elsewhere under it.
+        if phone {
+            ui.add_space(((ui.available_width() - 216.0) / 2.0).max(0.0));
+        }
+        let (img, img_resp) = ui.allocate_exact_size(Vec2::splat(if phone { 216.0 } else { 232.0 }), if editable || preview { Sense::click() } else { Sense::hover() });
         let img = if look.app.header_art_hover != 1.0 { Rect::from_center_size(img.center(), img.size() * (1.0 + (look.app.header_art_hover - 1.0) * theme::anim_bool(ui.ctx(), "header-art-h", img_resp.hovered(), 0.2))) } else { img };
         let [sy, sb, sa] = look.app.header_art_shadow.unwrap_or([0.0, 40.0, 0.5]);
         widgets::soft_shadow(ui, img.translate(vec2(0.0, sy)), 10.0, sb, sa);
@@ -1629,10 +1656,13 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                 acts.push(Action::PreviewAlbumCover(c.thumbs.clone()));
             }
         }
-        ui.add_space(26.0);
+    };
+    let mut acts2 = Vec::new();
+    let mut details = |ui: &mut Ui| {
+        let acts = &mut acts2;
         ui.vertical(|ui| {
             let full = ui.available_width();
-            ui.add_space(24.0);
+            ui.add_space(if phone { 0.0 } else { 24.0 });
             ui.vertical(|ui| {
                 ui.set_max_width(full.min(760.0));
                 let kind = if is_album { tr!("ui-album") } else if c.is_show() { tr!("ui-podcast") } else { tr!("transfer-playlist") };
@@ -1648,7 +1678,7 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                         ui.label(RichText::new(kind.to_uppercase()).font(theme::semibold(12.0)).color(theme::text_dim()));
                     }
                 }
-                ui.label(RichText::new(&c.title).font(theme::weighted(look.app.header_title_weight, look.app.header_title_px)).color(theme::text()));
+                ui.label(RichText::new(&c.title).font(theme::weighted(look.app.header_title_weight, if phone { look.app.header_title_px.min(28.0) } else { look.app.header_title_px })).color(theme::text()));
                 ui.add_space(2.0);
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
                 widgets::linked_text(ui, r.min, &c.byline(), &c.artists, theme::regular(15.0), theme::text_dim(), r.width(), acts);
@@ -1794,8 +1824,20 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                 find_tools(ui, find, selection, page, tracks, &c.sorts, busy, sorting, acts, false);
             }
         });
-    });
-    ui.add_space(26.0);
+    };
+    if phone {
+        ui.horizontal_top(header);
+        ui.add_space(20.0);
+        details(ui);
+    } else {
+        ui.horizontal_top(|ui| {
+            header(ui);
+            ui.add_space(26.0);
+            details(ui);
+        });
+    }
+    acts.append(&mut acts2);
+    ui.add_space(if phone { 14.0 } else { 26.0 });
     let number = |i: usize, t: &Track| is_album.then(|| t.track_nr.map_or(i + 1, |n| n as usize));
     let own = app.logged_in && c.owned && !is_album;
     // Only with all of it here and no load that would bring the old order back.
@@ -1883,7 +1925,7 @@ fn download_run(ui: &mut Ui, r: &crate::backend::DownloadRun, thumbs: &[crate::m
 
 fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     if app.artist.as_ref().is_none_or(|a| a.id != id) {
-        placeholder(app, ui, now, 2, CARD);
+        placeholder(app, ui, now, 2, card_w());
         return;
     }
     let rows = Rows::new(app, now);
@@ -1927,7 +1969,8 @@ fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     let [from, to] = crate::preset::active().app.header_gradient.unwrap_or([0.0, 0.85]).map(|a| a.clamp(0.0, 1.0));
     let wash = egui::Rangef::new(hero.center().y - 40.0, hero.bottom());
     super::shell::picture_wash(ui.painter(), hero, egui::CornerRadius::same(theme::corner(14.0) as u8), theme::corner(14.0), wash, from, to);
-    let base = hero.left_bottom() + vec2(28.0, -30.0);
+    let phone = super::shell::narrow();
+    let base = hero.left_bottom() + if phone { vec2(16.0, -8.0) } else { vec2(28.0, -30.0) };
     // Behind the name and the subscriber count, at least as dark as the default darkening has
     // it, so they read on a pale picture whatever the theme's darkening leaves there. What
     // that takes on top of the theme's, wherever it's needed at all, only grows further down,
@@ -1938,7 +1981,11 @@ fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     if scrim > 0.002 {
         super::shell::picture_wash(ui.painter(), hero, egui::CornerRadius::same(theme::corner(14.0) as u8), theme::corner(14.0), egui::Rangef::new(base.y - 210.0, base.y - 110.0), 0.0, scrim);
     }
-    ui.painter().text(base - vec2(0.0, 44.0), Align2::LEFT_BOTTOM, &a.name, theme::bold(58.0), Color32::WHITE);
+    // On a phone, as big as the whole name fits, and cut short only when that's tiny.
+    let room = hero.right() - base.x - 16.0;
+    let name_px = if phone { (38.0 * room / widgets::galley(ui, &a.name, theme::bold(38.0), Color32::WHITE, f32::INFINITY).size().x.max(1.0)).clamp(22.0, 38.0) } else { 58.0 };
+    let name = widgets::galley(ui, &a.name, theme::bold(name_px), Color32::WHITE, if phone { room } else { f32::INFINITY });
+    ui.painter().galley(base - vec2(0.0, 44.0 + name.size().y), name, Color32::WHITE);
     let numbers: Vec<String> = [
         a.subscribers.map(|s| crate::tr!("status-subscribers", count = s, shown = crate::i18n::count(s))),
         a.monthly_audience.map(|m| crate::tr!("status-monthly-audience", count = m, shown = crate::i18n::count(m))),
@@ -1950,8 +1997,9 @@ fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         ui.painter().text(base - vec2(0.0, 18.0), Align2::LEFT_BOTTOM, numbers.join(" • "), theme::regular(14.0), theme::text_dim());
     }
     ui.add_space(18.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
+    let wrap = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(phone);
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 38.0), wrap, |ui| {
+        ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
         let first = songs().next();
         play_pill(ui, acts, &Target::Artist(id.to_owned()), || {
             first.map(|_| Action::Play(queue(), 0))
@@ -1964,8 +2012,12 @@ fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                 acts.push(radio(first, &a.mix));
             }
         // Greyed out while a subscribe or unsubscribe runs: a click then wouldn't count.
+        // Disabled here, the last of the row, not in a scope of its own: that wouldn't wrap.
+        if subscribing {
+            ui.disable();
+        }
         if a.channel_id.is_some()
-            && ui.add_enabled_ui(!subscribing, |ui| pill(ui, if a.subscribed { crate::tr!("ui-subscribed") } else { crate::tr!("ui-subscribe") }, None, false)).inner.clicked()
+            && pill(ui, if a.subscribed { crate::tr!("ui-subscribed") } else { crate::tr!("ui-subscribe") }, None, false).clicked()
         {
             acts.push(Action::Subscribe(!a.subscribed));
         }
@@ -2122,18 +2174,18 @@ fn more_link(ui: &mut Ui, label: &str) -> bool {
 fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
     page_title(ui, tr!("nav-library"));
     ui.add_space(12.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        let podcasts = app.show_podcasts;
-        for t in LibTab::ALL.into_iter().filter(|t| podcasts || *t != LibTab::Podcasts) {
-            if chip(ui, t.label(), tab == t).clicked() {
-                // Tabs swap in place (no history entry); the current one refreshes.
-                if tab == t {
-                    app.refresh();
-                } else {
-                    app.page = Page::Library(t);
-                    app.page_loaded();
-                }
+    let podcasts = app.show_podcasts;
+    let tabs: Vec<LibTab> = LibTab::ALL.into_iter().filter(|t| podcasts || *t != LibTab::Podcasts).collect();
+    let labels: Vec<&str> = tabs.iter().map(|t| t.label()).collect();
+    widgets::chip_row(ui, "library-tabs", &labels, |ui, i| {
+        let t = tabs[i];
+        if chip(ui, labels[i], tab == t).clicked() {
+            // Tabs swap in place (no history entry); the current one refreshes.
+            if tab == t {
+                app.refresh();
+            } else {
+                app.page = Page::Library(t);
+                app.page_loaded();
             }
         }
     });
@@ -2151,14 +2203,15 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
     // `side`: the pinned and the hidden, on Library › Playlists, where playlists are pinned or hidden.
     let grid = |ui: &mut Ui, cards: &[Card], order: &[usize], side: Option<(&[String], &[String])>, acts: &mut Vec<Action>| {
         let g = arrive::group(ui, "library-grid");
+        let (w, gaps) = grid_card(ui);
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(20.0, 22.0);
+            ui.spacing_mut().item_spacing = gaps;
             for (k, &i) in order.iter().enumerate() {
                 let pin = side.map(|(pinned, hidden)| {
                     let has = |list: &[String]| matches!(&cards[i].target, Target::Playlist(id) if list.contains(id));
                     widgets::Side { pinned: has(pinned), hidden: has(hidden) }
                 });
-                arrive::item(ui, g, k, 16.0, |ui| card(ui, &cards[i], CARD, false, pin, acts));
+                arrive::item(ui, g, k, 16.0, |ui| card(ui, &cards[i], w, false, pin, acts));
             }
         });
     };
@@ -2295,7 +2348,7 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
         }
         _ => {
             if app.library.is_none() {
-                placeholder(app, ui, now, 2, CARD);
+                placeholder(app, ui, now, 2, card_w());
                 return;
             }
             let Some(lib) = &app.library else { return };
@@ -2402,6 +2455,12 @@ impl SettingsTab {
         Self::Advanced,
         Self::About,
     ];
+
+    /// What Android has nothing of: other windows, a desktop icon to change, a Discord app
+    /// to talk to, a keyboard.
+    fn desktop_only(self) -> bool {
+        cfg!(target_os = "android") && matches!(self, Self::Mini | Self::AppIcon | Self::Discord | Self::Shortcuts)
+    }
 
     /// The categories under their group's heading.
     fn groups() -> [(&'static str, &'static [Self]); 4] {
@@ -2594,7 +2653,9 @@ pub(super) fn settings_sheet(app: &mut App, ctx: &egui::Context, region: Rect) {
     ctx.move_to_top(layer);
     // The sheet stops above the player bar so the bar stays usable, but its scrim covers the
     // whole window so the bar does not remain visually bright under Settings.
-    ctx.layer_painter(layer).rect_filled(ctx.content_rect(), 0.0, theme::shade(0.45 * e));
+    // A phone's bar has the tabs in it, one of them Settings: that stays bright.
+    let dimmed = if super::shell::narrow() { region } else { ctx.content_rect() };
+    ctx.layer_painter(layer).rect_filled(dimmed, 0.0, theme::shade(0.45 * e));
     egui::Area::new(egui::Id::unique("settings-sheet")).order(egui::Order::Middle).fixed_pos(region.min).constrain(false).show(ctx, |ui| {
         ui.set_clip_rect(region);
         // The app shows through, dimmed, and a click on it closes Settings.
@@ -2737,7 +2798,7 @@ fn settings_body(app: &mut App, ui: &mut Ui, rect: Rect) {
         egui::Frame::new().inner_margin(egui::Margin { left: side, right: side, top: 0, bottom: 0 }).show(ui, |ui| {
             ui.set_width(col);
             if filtering() {
-                for tab in SettingsTab::ALL {
+                for tab in SettingsTab::ALL.into_iter().filter(|t| !t.desktop_only()) {
                     FILTER.with_borrow_mut(|f| f.tab = tab.label());
                     settings_tab(app, ui, tab);
                 }
@@ -2854,7 +2915,10 @@ fn settings_tab(app: &mut App, ui: &mut Ui, tab: SettingsTab) {
             settings_storage(app, ui);
         }
         SettingsTab::About => {
-            settings_updates(app, ui);
+            // Android's updates come as an APK, installed by hand.
+            if !cfg!(target_os = "android") {
+                settings_updates(app, ui);
+            }
             settings_about(app, ui);
             if !filtering() {
                 settings_sign_off(app, ui);
@@ -2873,7 +2937,7 @@ fn settings_nav(app: &mut App, ui: &mut Ui, chevrons: bool) {
         for (i, (group, tabs)) in SettingsTab::groups().into_iter().enumerate() {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), if i == 0 { 24.0 } else { 34.0 }), Sense::hover());
             ui.painter().text(pos2(rect.left() + 10.0, rect.bottom() - 7.0), Align2::LEFT_BOTTOM, group, theme::semibold(12.0), theme::text_faint());
-            for &tab in tabs {
+            for &tab in tabs.iter().filter(|t| !t.desktop_only()) {
                 let selected = !chevrons && !filtering() && tab == app.settings_tab;
                 if settings_nav_row(ui, tab, selected, chevrons, accent).clicked() {
                     pick = Some(tab);
@@ -2939,7 +3003,7 @@ fn settings_search(app: &mut App, ui: &mut Ui) {
             app.settings_query.clear();
             edit.request_focus();
         }
-    } else if !edit.has_focus() {
+    } else if !edit.has_focus() && !cfg!(target_os = "android") {
         // `/` goes to the search box, as on the web.
         let key = Rect::from_center_size(pos2(rect.right() - 17.0, rect.center().y), vec2(18.0, 18.0));
         ui.painter().rect_stroke(key, theme::corner(4.0), egui::Stroke::new(1.0, theme::glass(0.16)), egui::StrokeKind::Inside);
@@ -3543,6 +3607,10 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
     settings_section(ui, tr!("settings-downloads"), None, Some(tr!("settings-downloads-note")), |ui| {
         let folder = crate::downloads::folder().display().to_string();
         setting_row(ui, tr!("settings-download-folder"), Some(&folder), |ui| {
+            // Android's folder is the app's own, and other apps don't show it.
+            if cfg!(target_os = "android") {
+                return;
+            }
             if pill(ui, tr!("settings-change"), None, false).clicked() {
                 crate::downloads::pick_folder(ui.ctx());
             }
@@ -4049,10 +4117,13 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
             toggle(ui, &mut app.seek_knob_always, tr!("settings-always-show-seek-knob"));
         });
         divider(ui);
-        setting_row(ui, tr!("settings-centered-search-bar"), Some(tr!("settings-centered-search-bar-desc")), |ui| {
-            toggle(ui, &mut app.centered_search_bar, tr!("settings-centered-search-bar"));
-        });
-        divider(ui);
+        // A phone's box takes the row's width.
+        if !cfg!(target_os = "android") {
+            setting_row(ui, tr!("settings-centered-search-bar"), Some(tr!("settings-centered-search-bar-desc")), |ui| {
+                toggle(ui, &mut app.centered_search_bar, tr!("settings-centered-search-bar"));
+            });
+            divider(ui);
+        }
         setting_row(ui, tr!("settings-artist-column"), Some(tr!("settings-artist-column-desc")), |ui| {
             toggle(ui, &mut app.artist_column, tr!("settings-artist-column"));
         });
@@ -4394,25 +4465,28 @@ fn settings_window(app: &mut App, ui: &mut Ui) {
             });
         });
         divider(ui);
-        // Linux tray icons only open their menu on click.
-        let how = if cfg!(target_os = "linux") {
-            tr!("settings-close-to-tray-desc-linux")
-        } else {
-            tr!("settings-close-to-tray-desc")
-        };
-        setting_row(ui, tr!("settings-close-to-tray"), Some(how), |ui| {
-            toggle(ui, &mut app.close_to_tray, tr!("settings-close-to-tray"));
-        });
-        if let Some(e) = &app.tray_error {
-            ui.label(RichText::new(e).font(theme::regular(12.5)).color(theme::RED));
-            ui.add_space(8.0);
-        }
-        // Linux tray icons can't tell a click from a menu request.
-        if app.close_to_tray && !cfg!(target_os = "linux") {
-            divider(ui);
-            setting_row(ui, tr!("settings-tray-click-plays"), Some(tr!("settings-tray-click-plays-desc")), |ui| {
-                toggle(ui, &mut app.tray_click_plays, tr!("settings-tray-click-plays"));
+        // Nor is there a tray on Android.
+        if !cfg!(target_os = "android") {
+            // Linux tray icons only open their menu on click.
+            let how = if cfg!(target_os = "linux") {
+                tr!("settings-close-to-tray-desc-linux")
+            } else {
+                tr!("settings-close-to-tray-desc")
+            };
+            setting_row(ui, tr!("settings-close-to-tray"), Some(how), |ui| {
+                toggle(ui, &mut app.close_to_tray, tr!("settings-close-to-tray"));
             });
+            if let Some(e) = &app.tray_error {
+                ui.label(RichText::new(e).font(theme::regular(12.5)).color(theme::RED));
+                ui.add_space(8.0);
+            }
+            // Linux tray icons can't tell a click from a menu request.
+            if app.close_to_tray && !cfg!(target_os = "linux") {
+                divider(ui);
+                setting_row(ui, tr!("settings-tray-click-plays"), Some(tr!("settings-tray-click-plays-desc")), |ui| {
+                    toggle(ui, &mut app.tray_click_plays, tr!("settings-tray-click-plays"));
+                });
+            }
         }
         if crate::autostart::supported() {
             use crate::autostart::Start;
@@ -4462,14 +4536,16 @@ fn settings_window(app: &mut App, ui: &mut Ui) {
                 m.set_enabled(app.media_controls);
             }
         });
-        divider(ui);
-        setting_row(ui, tr!("settings-collapse-sidebar"), Some(tr!("settings-collapse-sidebar-desc")), |ui| {
-            // What shows: a theme that starts as a rail turns the setting around.
-            let mut collapsed = super::shell::is_rail(app);
-            if toggle(ui, &mut collapsed, tr!("settings-collapse-sidebar")).changed() {
-                app.sidebar_collapsed = !app.sidebar_collapsed;
-            }
-        });
+        if !cfg!(target_os = "android") {
+            divider(ui);
+            setting_row(ui, tr!("settings-collapse-sidebar"), Some(tr!("settings-collapse-sidebar-desc")), |ui| {
+                // What shows: a theme that starts as a rail turns the setting around.
+                let mut collapsed = super::shell::is_rail(app);
+                if toggle(ui, &mut collapsed, tr!("settings-collapse-sidebar")).changed() {
+                    app.sidebar_collapsed = !app.sidebar_collapsed;
+                }
+            });
+        }
     });
 }
 
@@ -4496,18 +4572,21 @@ fn settings_advanced(app: &mut App, ui: &mut Ui) {
             });
             divider(ui);
         }
-        let api = crate::renderer::api_name();
-        let title = tr!("settings-draw-with", api = api);
-        let desc = tr!("extra-renderer-desc", api = api);
-        setting_row(ui, &title, Some(&desc), |ui| {
-            if toggle(ui, &mut app.wgpu_renderer, &title).changed() {
-                use crate::renderer::Renderer;
-                let r = if app.wgpu_renderer { Renderer::Wgpu } else { Renderer::OpenGl };
-                if let Err(e) = crate::renderer::save(app.backend.data_dir(), r) {
-                    log::warn!("renderer: couldn't save the setting: {e}");
+        // Android's is built with OpenGL alone.
+        if !cfg!(target_os = "android") {
+            let api = crate::renderer::api_name();
+            let title = tr!("settings-draw-with", api = api);
+            let desc = tr!("extra-renderer-desc", api = api);
+            setting_row(ui, &title, Some(&desc), |ui| {
+                if toggle(ui, &mut app.wgpu_renderer, &title).changed() {
+                    use crate::renderer::Renderer;
+                    let r = if app.wgpu_renderer { Renderer::Wgpu } else { Renderer::OpenGl };
+                    if let Err(e) = crate::renderer::save(app.backend.data_dir(), r) {
+                        log::warn!("renderer: couldn't save the setting: {e}");
+                    }
                 }
-            }
-        });
+            });
+        }
         if cfg!(windows) {
             divider(ui);
             let title = tr!("settings-disable-rtss");
@@ -4520,7 +4599,9 @@ fn settings_advanced(app: &mut App, ui: &mut Ui) {
                 }
             });
         }
-        divider(ui);
+        if !cfg!(target_os = "android") {
+            divider(ui);
+        }
         setting_row(ui, tr!("settings-settings-file"), Some(tr!("settings-settings-file-desc")), |ui| {
             if pill(ui, tr!("settings-import-settings"), None, false).clicked() {
                 app.pick_settings_import(ui.ctx());
@@ -4673,10 +4754,12 @@ fn settings_app_icon(app: &mut App, ui: &mut Ui) {
 fn settings_connections(app: &mut App, ui: &mut Ui) {
     let mut remote_enabled = app.remote_enabled;
     settings_section(ui, tr!("settings-connections"), None, None, |ui| {
-        setting_row(ui, tr!("settings-stream-deck"), Some(tr!("settings-stream-deck-desc")), |ui| {
-            toggle(ui, &mut remote_enabled, tr!("settings-stream-deck"));
-        });
-        divider(ui);
+        if !cfg!(target_os = "android") {
+            setting_row(ui, tr!("settings-stream-deck"), Some(tr!("settings-stream-deck-desc")), |ui| {
+                toggle(ui, &mut remote_enabled, tr!("settings-stream-deck"));
+            });
+            divider(ui);
+        }
         let busy = app.lastfm_busy.load(Ordering::Relaxed);
         let available = crate::lastfm::available();
         let desc = match &app.lastfm_user {
@@ -5958,17 +6041,28 @@ fn setting_row_response(ui: &mut Ui, title: &str, desc: Option<&str>, control_w:
     // A control wider than its room (a long button label, in some languages) takes
     // more, as wide as it was last frame, so the text never runs under it.
     let drawn = ui.scope_id().with(("setting-control", title));
-    let control_w = control_w.max(ui.data(|d| d.get_temp::<f32>(drawn)).unwrap_or(0.0));
-    let text_w = (w - control_w - 20.0).max(200.0);
+    let seen = ui.data(|d| d.get_temp::<f32>(drawn));
+    // On a phone a switch sits beside the text, anything wider on a line under it.
+    let phone = super::shell::narrow();
+    let below = phone && seen.is_some_and(|c| c > w * 0.25);
+    let control_w = if phone { seen.unwrap_or(44.0) } else { control_w.max(seen.unwrap_or(0.0)) };
+    let text_w = if below { w } else { (w - control_w - 20.0).max(if phone { 0.0 } else { 200.0 }) };
     let base = widgets::ui_base();
-    let title_g = widgets::galley_based(ui, title, theme::semibold(14.5), theme::text(), text_w, base);
+    let title_g = if phone {
+        widgets::galley_wrapped_based(ui, title, theme::semibold(14.5), theme::text(), text_w, 3, base)
+    } else {
+        widgets::galley_based(ui, title, theme::semibold(14.5), theme::text(), text_w, base)
+    };
+    // A finger has no hover to read the rest by: all of it on a phone.
+    let desc_rows = if phone { 12 } else { 3 };
     // Up to three lines, and as many again for each line the description starts itself.
-    let desc_g = desc.map(|d| widgets::galley_wrapped_based(ui, d, theme::regular(12.5), theme::text_dim(), text_w, 3 * (1 + d.matches('\n').count()), base));
+    let desc_g = desc.map(|d| widgets::galley_wrapped_based(ui, d, theme::regular(12.5), theme::text_dim(), text_w, desc_rows * (1 + d.matches('\n').count()), base));
     let text_h = title_g.size().y + desc_g.as_ref().map_or(0.0, |g| g.size().y + 3.0);
-    let h = (text_h + 26.0).max(58.0);
+    const CONTROL_H: f32 = 44.0;
+    let h = (text_h + 26.0).max(58.0) + if below { CONTROL_H } else { 0.0 };
     let (rect, row) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     let fade = if ui.is_enabled() { 1.0 } else { 0.45 };
-    let top = rect.center().y - text_h / 2.0;
+    let top = if below { rect.top() + 13.0 } else { rect.center().y - text_h / 2.0 };
     // In a right-to-left language, the text starts at the right of its column.
     let x = |g: &egui::Galley| if base.is_some() { rect.left() + text_w - g.size().x } else { rect.left() };
     let title_pos = pos2(x(&title_g), top);
@@ -5977,11 +6071,15 @@ fn setting_row_response(ui: &mut Ui, title: &str, desc: Option<&str>, control_w:
         let desc_pos = pos2(x(&g), top + title_g.size().y + 3.0);
         widgets::galley_tipped(ui, desc_pos, g, theme::with_alpha(theme::text_dim(), fade), d);
     }
-    let ctl = Rect::from_min_max(pos2(rect.left() + text_w + 20.0, rect.top()), rect.max);
+    let ctl = if below {
+        rect.with_min_y(rect.bottom() - CONTROL_H - 8.0)
+    } else {
+        Rect::from_min_max(pos2(rect.left() + text_w + 20.0, rect.top()), rect.max)
+    };
     let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(ctl).layout(egui::Layout::right_to_left(egui::Align::Center)));
     control(&mut cui);
     let used = cui.min_rect().width();
-    if used > control_w + 0.5 {
+    if used > control_w + 0.5 || (phone && (used - control_w).abs() > 0.5) {
         ui.data_mut(|d| d.insert_temp(drawn, used));
         ui.ctx().request_repaint();
     }
