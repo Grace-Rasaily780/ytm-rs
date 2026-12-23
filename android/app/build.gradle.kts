@@ -10,8 +10,11 @@ android {
         applicationId = "app.ytmrs"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.4.2"
+        versionCode = 2
+        // The version it's made from, and which of its Android releases this is. The release is
+        // tagged v<this>, with ytm-rs-<this>-android-arm64.apk: the app's updater goes by both.
+        // Raise versionCode with it, or Android refuses the update.
+        versionName = "0.4.2.2"
         ndk { abiFilters += "arm64-v8a" }
     }
 

@@ -7,6 +7,8 @@ export ANDROID_HOME=${ANDROID_HOME:-/opt/android-sdk}
 export ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/27.1.12297006}
 NDK=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64
 LIBS=android/app/src/main/jniLibs
+# What the updater compares with the releases (src/update.rs).
+export YTM_VERSION=${YTM_VERSION:-$(sed -n 's/^ *versionName = "\(.*\)"/\1/p' android/app/build.gradle.kts)}
 # Debug info off for this crate: its link needs far less memory (and the library is small).
 # RELEASE optimizes this crate as dev builds do their dependencies, so none is built twice.
 # The release profile's fat LTO needs more memory than many computers have.

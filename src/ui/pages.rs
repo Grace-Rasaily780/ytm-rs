@@ -716,11 +716,24 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
         let mut hide = false;
         let id = format!("{:?}", ("home", i, &s.title, chip));
         let title = home_label(&s.title);
-        match &s.kind {
+        // A phone has few shelves in sight of the many there are, and laying them all out is
+        // most of a frame's work: one out of sight only takes the room it had.
+        let room = egui::Id::unique(("home-shelf", &id, ui.available_width() as i32));
+        if super::shell::narrow()
+            && let Some(h) = ui.data(|d| d.get_temp::<f32>(room))
+            && !ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), h)).expand(200.0))
+        {
+            // The scope it would have had: what's below keeps its ids, mid-press too.
+            ui.skip_ahead_auto_ids(1);
+            ui.add_space(h);
+            continue;
+        }
+        let top = ui.cursor().top();
+        ui.push_id(&id, |ui| match &s.kind {
             ShelfKind::Cards(cards) => {
                 let cards: Vec<&Card> = cards.iter().filter(|c| !matches!(&c.target, Target::Song(t) if !rows.shows(t))).collect();
                 if cards.is_empty() {
-                    continue;
+                    return;
                 }
                 let (strap, thumb) = if s.own { (None, None) } else { (s.strapline.as_deref(), s.strap_thumb.as_deref()) };
                 if s.speed_dial {
@@ -735,7 +748,9 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
                     more_picks = tracks.last().map(|t| t.id.clone());
                 }
             }
-        }
+        });
+        let took = ui.cursor().top() - top;
+        ui.data_mut(|d| d.insert_temp(room, took));
         if hide {
             hide_title = Some(s.title.clone());
         }
@@ -2915,10 +2930,7 @@ fn settings_tab(app: &mut App, ui: &mut Ui, tab: SettingsTab) {
             settings_storage(app, ui);
         }
         SettingsTab::About => {
-            // Android's updates come as an APK, installed by hand.
-            if !cfg!(target_os = "android") {
-                settings_updates(app, ui);
-            }
+            settings_updates(app, ui);
             settings_about(app, ui);
             if !filtering() {
                 settings_sign_off(app, ui);
@@ -4829,7 +4841,7 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
 fn settings_updates(app: &mut App, ui: &mut Ui) {
     let state = app.updater.as_ref().map(|u| u.state());
     let installed = super::updatable();
-    let (mut check, mut restart, mut channel) = (false, false, None);
+    let (mut check, mut restart, mut channel, mut get) = (false, false, None, None);
     settings_section(ui, tr!("settings-updates"), None, None, |ui| {
         use crate::update::State;
         let status = if !installed {
@@ -4839,6 +4851,7 @@ fn settings_updates(app: &mut App, ui: &mut Ui) {
                 Some(State::Checking) => tr!("settings-checking-for-updates").to_owned(),
                 Some(State::UpToDate) => tr!("settings-up-to-date", version = crate::update::current_version()),
                 Some(State::Downloading { version, percent }) => tr!("settings-update-downloading", version = version.as_str(), percent = *percent),
+                Some(State::Ready { version, .. }) if cfg!(target_os = "android") => tr!("window-update-downloaded", version = version.as_str()),
                 Some(State::Ready { version, .. }) => tr!("settings-update-ready", version = version.as_str()),
                 Some(State::Available { version, .. }) => tr!("settings-update-available", version = version.as_str(), step = crate::update::package_step()),
                 Some(State::RateLimited { until }) => {
@@ -4859,7 +4872,8 @@ fn settings_updates(app: &mut App, ui: &mut Ui) {
         });
         divider(ui);
         // A Flatpak gets whichever version Flatpak gives it: there's no channel to pick.
-        if !crate::update::flatpak() {
+        // The Android port has only the one.
+        if !crate::update::flatpak() && !cfg!(target_os = "android") {
             let desc = tr!("extra-channel-release-desc");
             setting_row(ui, tr!("settings-update-channel"), Some(desc), |ui| {
                 ui.add_enabled_ui(installed, |ui| {
@@ -4882,11 +4896,11 @@ fn settings_updates(app: &mut App, ui: &mut Ui) {
                 return;
             }
             match &state {
-                Some(State::Ready { .. }) => restart = pill(ui, tr!("settings-restart-to-update"), Some(icon::SPARKLES), true).clicked(),
+                Some(State::Ready { .. }) => restart = pill(ui, crate::ui::notes::install_label(), Some(icon::SPARKLES), true).clicked(),
                 // A Flatpak has nothing to download: Flatpak updates it.
                 Some(State::Available { url, .. }) if !crate::update::flatpak() => {
                     if pill(ui, tr!("settings-download"), Some(icon::SPARKLES), true).clicked() {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                        get = Some(url.clone());
                     }
                 }
                 Some(State::Checking | State::Downloading { .. }) => {
@@ -4937,6 +4951,9 @@ fn settings_updates(app: &mut App, ui: &mut Ui) {
     }
     if check && let Some(u) = &app.updater {
         u.check();
+    }
+    if let Some(url) = get {
+        app.get_update(ui.ctx(), &url);
     }
     if restart {
         app.restart_to_update(ui.ctx());

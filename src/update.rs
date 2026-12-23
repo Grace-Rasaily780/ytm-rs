@@ -60,9 +60,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
-const ALL_RELEASES: &str = "https://api.github.com/repos/grapedjuice/ytm-rs/releases";
-const BY_TAG: &str = "https://api.github.com/repos/grapedjuice/ytm-rs/releases/tags/v";
-pub const RELEASES: &str = "https://github.com/grapedjuice/ytm-rs/releases";
+/// The Android port's releases are its own, tagged with a fourth number: `v0.4.2.2` is its
+/// second one made from 0.4.2.
+macro_rules! repo {
+    ($before:literal, $after:literal) => {
+        if cfg!(target_os = "android") { concat!($before, "Grace-Rasaily780/ytm-rs", $after) } else { concat!($before, "grapedjuice/ytm-rs", $after) }
+    };
+}
+const ALL_RELEASES: &str = repo!("https://api.github.com/repos/", "/releases");
+const BY_TAG: &str = repo!("https://api.github.com/repos/", "/releases/tags/v");
+pub const RELEASES: &str = repo!("https://github.com/", "/releases");
 
 /// The first argument of the staged helper (see [`apply_main`]).
 const APPLY_FLAG: &str = "--apply-update";
@@ -236,14 +243,17 @@ fn in_flatpak(info: &Path, pretend: bool) -> bool {
 
 /// Whether a package manager owns this copy (the .deb, the Arch package, the .rpm or a
 /// Flatpak), or it's an AppImage with no file to replace: it only says a new version is out.
+/// Android too, until it's asked for ([`Updater::download`]): it may be on mobile data.
 pub fn packaged() -> bool {
-    flatpak() || deb() || pacman() || rpm() || (appimage() && appimage_file().is_none())
+    cfg!(target_os = "android") || flatpak() || deb() || pacman() || rpm() || (appimage() && appimage_file().is_none())
 }
 
 /// What to do with the new version, for a copy a package manager owns. A Flatpak
 /// comes first: one made from the .deb or the Arch package keeps its marker.
 pub fn package_step() -> &'static str {
-    if flatpak() {
+    if cfg!(target_os = "android") {
+        crate::tr!("window-package-android")
+    } else if flatpak() {
         crate::tr!("window-package-flatpak")
     } else if pacman() {
         crate::tr!("window-package-instructions")
@@ -309,6 +319,9 @@ pub(crate) fn bundle_of(exe: &Path) -> Option<&Path> {
 fn asset_name(version: &str) -> String {
     let portable = portable_dir().is_some();
     let arch = std::env::consts::ARCH;
+    if cfg!(target_os = "android") {
+        return format!("ytm-rs-{version}-android-arm64.apk");
+    }
     if cfg!(target_os = "linux") && pacman() {
         return pacman_package(version, arch);
     }
@@ -526,13 +539,14 @@ pub fn newer(a: &str, b: &str) -> bool {
 
 /// The release to update to from what the feed returned: a single release, or the
 /// list of them, from which the newest stable one, or on the nightly channel the newest
-/// stable or nightly one. Other prereleases (test builds) are never picked.
+/// stable or nightly one. Other prereleases (test builds) are never picked, but on
+/// Android, whose releases are all previews so far.
 fn pick_release(feed: serde_json::Value, nightly: bool) -> Option<serde_json::Value> {
     let serde_json::Value::Array(list) = feed else { return Some(feed) };
     let tag = |r: &serde_json::Value| r["tag_name"].as_str().unwrap_or_default().to_owned();
     list.into_iter()
         .filter(|r| !r["draft"].as_bool().unwrap_or(false))
-        .filter(|r| if r["prerelease"].as_bool().unwrap_or(false) { nightly && is_nightly(&tag(r)) } else { true })
+        .filter(|r| if r["prerelease"].as_bool().unwrap_or(false) { cfg!(target_os = "android") || (nightly && is_nightly(&tag(r))) } else { true })
         .reduce(|best, r| if newer(&tag(&r), &tag(&best)) { r } else { best })
 }
 
@@ -551,6 +565,11 @@ impl Updater {
         if let Ok(why) = std::fs::read_to_string(dir.join(FAILED)) {
             log::warn!("update: the last update didn't install: {why} (see {})", dir.join("install.log").display());
             let _ = std::fs::remove_file(dir.join(FAILED));
+        }
+        // The one this was installed from. One not installed yet is kept: allowing the app
+        // to install it can make Android end the app.
+        if cfg!(target_os = "android") {
+            let _ = std::fs::remove_file(dir.join(asset_name(&current_version())));
         }
         Self {
             state: Arc::new(Mutex::new(State::Idle)),
@@ -655,8 +674,18 @@ impl Updater {
         None
     }
 
-    /// Check for a newer release and download it, in the background.
+    /// Check for a newer release and download it (unless this copy is [`packaged`]), in
+    /// the background.
     pub fn check(&self) {
+        self.start(false);
+    }
+
+    /// Download the release that's out, and install it: for Android, when it's asked for.
+    pub fn download(&self) {
+        self.start(true);
+    }
+
+    fn start(&self, download: bool) {
         if matches!(self.state(), State::Checking | State::Downloading { .. } | State::Ready { .. }) {
             return;
         }
@@ -669,13 +698,18 @@ impl Updater {
             };
             loop {
                 let nightly = this.nightly.load(Relaxed);
-                let result = rt.block_on(this.run(nightly));
+                let result = rt.block_on(this.run(nightly, download));
                 // The channel changed while this ran: check again on the new one.
                 if this.nightly.load(Relaxed) != nightly {
                     continue;
                 }
                 match result {
-                    Ok(s) => this.set(s),
+                    Ok(s) => {
+                        this.set(s);
+                        if download {
+                            this.install(false);
+                        }
+                    }
                     Err(e) => match e.downcast_ref::<RateLimited>() {
                         Some(&RateLimited(until)) => {
                             log::warn!("update check: GitHub's rate limit, trying again in {}s", until.saturating_duration_since(Instant::now()).as_secs());
@@ -692,7 +726,7 @@ impl Updater {
         });
     }
 
-    async fn run(&self, nightly: bool) -> anyhow::Result<State> {
+    async fn run(&self, nightly: bool, download: bool) -> anyhow::Result<State> {
         let http = client()?;
         // The list, on stable too: GitHub's latest release is the one copies before 2.0.3
         // read, so it can stay the 2.0.3 that brings 2.0.2 back to 0.x while 0.x goes on.
@@ -724,7 +758,7 @@ impl Updater {
             return Ok(State::UpToDate);
         };
         let url = asset["browser_download_url"].as_str().ok_or_else(|| anyhow::anyhow!("asset has no URL"))?;
-        if packaged() {
+        if packaged() && !download {
             log::info!("update: {version} is out");
             return Ok(State::Available { version, url: url.to_owned() });
         }
@@ -780,8 +814,8 @@ impl Updater {
         let unpacked = self.dir.join(format!("ytm-rs-{version}"));
         let ready = if cfg!(target_os = "macos") && !portable {
             open_dmg(&path, &unpacked)?
-        } else if appimage_file().is_some() {
-            // The AppImage is the whole app, nothing to unpack.
+        } else if appimage_file().is_some() || cfg!(target_os = "android") {
+            // The AppImage (or the APK) is the whole app, nothing to unpack.
             path
         } else if portable || cfg!(unix) {
             unzip_exe(&path, &unpacked)?
@@ -792,8 +826,18 @@ impl Updater {
         Ok(State::Ready { version, installer: ready })
     }
 
+    /// Hand the downloaded APK to Android, which asks first where it has to, and ends the
+    /// app to put the new one in its place.
+    #[cfg(target_os = "android")]
+    pub fn install(&self, _relaunch: bool) {
+        if let State::Ready { installer, .. } = self.state() {
+            crate::android::install(&installer);
+        }
+    }
+
     /// Run the downloaded installer silently once this process has exited, then
     /// (if `relaunch`) start the updated app.
+    #[cfg(not(target_os = "android"))]
     pub fn install(&self, relaunch: bool) {
         let State::Ready { installer, .. } = self.state() else { return };
         // An AppImage's binary is in its image, gone once it exits: the image file is
@@ -1099,6 +1143,17 @@ mod tests {
     use reqwest::{StatusCode, header::HeaderMap};
     use serde_json::json;
     use std::time::{Duration, UNIX_EPOCH};
+
+    /// The Android port's own releases: a fourth number after the version they're made from.
+    #[test]
+    fn android_port_versions_are_in_order() {
+        assert!(newer("v0.4.2.2", "0.4.2"));
+        assert!(newer("v0.4.2.10", "0.4.2.9"));
+        assert!(newer("v0.4.3.1", "0.4.2.9"));
+        assert!(!newer("v0.4.2.2", "0.4.2.2"));
+        // The first preview, tagged before there was an updater.
+        assert!(!newer("v0.4.2-android-preview1", "0.4.2.2"));
+    }
 
     #[test]
     fn a_rate_limit_ends_when_github_says() {

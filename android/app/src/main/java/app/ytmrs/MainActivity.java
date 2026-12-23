@@ -1,10 +1,12 @@
 package app.ytmrs;
 
 import android.Manifest;
+import android.app.PendingIntent;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
@@ -13,8 +15,11 @@ import android.os.Bundle;
 import android.os.Process;
 import android.provider.OpenableColumns;
 import android.util.Log;
+import android.view.Display;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.WindowManager;
+import android.widget.Toast;
 
 import androidx.core.graphics.Insets;
 import androidx.core.view.WindowCompat;
@@ -24,6 +29,7 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import com.google.androidgamesdk.GameActivity;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -74,6 +80,17 @@ public class MainActivity extends GameActivity {
         if (getResources().getConfiguration().smallestScreenWidthDp < 600) {
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         }
+        // Many phones hold an app to 60 Hz unless it asks for more.
+        Display.Mode best = getWindowManager().getDefaultDisplay().getMode();
+        for (Display.Mode m : getWindowManager().getDefaultDisplay().getSupportedModes()) {
+            if (m.getPhysicalWidth() == best.getPhysicalWidth() && m.getPhysicalHeight() == best.getPhysicalHeight()
+                    && m.getRefreshRate() > best.getRefreshRate()) {
+                best = m;
+            }
+        }
+        WindowManager.LayoutParams window = getWindow().getAttributes();
+        window.preferredDisplayModeId = best.getModeId();
+        getWindow().setAttributes(window);
         // The media notification needs this from Android 13 on.
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -120,6 +137,48 @@ public class MainActivity extends GameActivity {
                 Log.w(TAG, "nothing opens a link here", e);
             }
         });
+    }
+
+    /**
+     * Called from Rust: puts the downloaded update in this app's place. Android takes only one
+     * signed with the same key, and asks first unless this app also installed the last one.
+     */
+    public static void installUpdate(String path) {
+        final Context c = appContext;
+        new Thread(() -> {
+            try {
+                PackageInstaller installer = c.getPackageManager().getPackageInstaller();
+                // One not confirmed before.
+                for (PackageInstaller.SessionInfo old : installer.getMySessions()) {
+                    installer.abandonSession(old.getSessionId());
+                }
+                PackageInstaller.SessionParams params =
+                        new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                params.setAppPackageName(c.getPackageName());
+                if (Build.VERSION.SDK_INT >= 31) {
+                    params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+                }
+                int id = installer.createSession(params);
+                try (PackageInstaller.Session session = installer.openSession(id)) {
+                    File apk = new File(path);
+                    try (InputStream in = new FileInputStream(apk);
+                         OutputStream out = session.openWrite("update", 0, apk.length())) {
+                        byte[] buffer = new byte[1 << 16];
+                        for (int n; (n = in.read(buffer)) > 0; ) {
+                            out.write(buffer, 0, n);
+                        }
+                        session.fsync(out);
+                    }
+                    // The system fills in how it went.
+                    int flags = PendingIntent.FLAG_UPDATE_CURRENT
+                            | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
+                    session.commit(PendingIntent.getBroadcast(c, id, new Intent(c, UpdateReceiver.class), flags).getIntentSender());
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "couldn't install the update", e);
+                onUi(a -> Toast.makeText(a, R.string.update_failed, Toast.LENGTH_LONG).show());
+            }
+        }, "update").start();
     }
 
     /** Called from Rust: start again, for settings that are read at launch. */

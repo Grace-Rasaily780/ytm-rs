@@ -42,6 +42,14 @@ pub fn open_url(url: &str) {
     });
 }
 
+/// Installs the update downloaded to `apk`, over this app.
+pub fn install(apk: &std::path::Path) {
+    souvlaki::android_call(|env, class| {
+        let path = env.new_string(apk.to_string_lossy())?;
+        env.call_static_method(class, "installUpdate", "(Ljava/lang/String;)V", &[JValue::Object(&path)]).map(drop)
+    });
+}
+
 /// Opens a sign-in page at `start`. It's done once it lands on `home` with `cookie` set.
 pub fn sign_in(start: &str, home: &str, cookie: &str, done: Done) {
     // One left from before (its page never said how it went) is over.
